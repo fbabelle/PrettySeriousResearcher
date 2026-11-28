@@ -80,6 +80,32 @@ class SkillContracts(unittest.TestCase):
         ]:
             self.assertIn(term, text)
 
+    def test_compute_envelope_is_wired(self):
+        """Owned-hardware budgets: the reference exists, is linked from research-experiments,
+        covers its seven steps, and research-tracking describes the device-hour budget."""
+        skill = (SKILLS / "research-experiments" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("(references/compute-envelope.md)", skill)
+        text = (SKILLS / "research-experiments" / "references" / "compute-envelope.md").read_text(encoding="utf-8")
+        for term in [
+            "24 × days × availability",
+            "0.7 if unknown",
+            "disk",
+            "pilot on this device",
+            "same-chip report",
+            "scaled figure",
+            "dense mask",
+            "sustained, warm pilot",
+            "minimum detectable effect",
+            "half the hours",
+            "runs/compute.jsonl",
+            "50% and at 80%",
+            "budget.device_hours",
+        ]:
+            self.assertIn(term, text)
+        tracking = (SKILLS / "research-tracking" / "SKILL.md").read_text(encoding="utf-8")
+        for term in ["device hours", "runs/compute.jsonl", "budget.device_hours", "| device U of C h (P%)"]:
+            self.assertIn(term, tracking)
+
     def test_scientisttwo_adoptions_are_wired(self):
         """The rules adopted from ScientistTwo (arXiv:2609.19644) stay in their skills."""
         def read(skill):

@@ -67,7 +67,8 @@ One JSON object per closed session, regenerated each run:
     "agents": [ {"name": "Claude Code (Max)", "usd_per_month": 200, "share_pct": 100} ],
     "months_active_override": null
   },
-  "budget": {"total_cap": null, "by_category": {"llm_api": null, "compute": null, "data": null}},
+  "budget": {"total_cap": null, "by_category": {"llm_api": null, "compute": null, "data": null},
+             "device_hours": null, "device_hours_basis": "<optional: device, 24 × days × availability, who stated it, date>"},
   "rate_card": { "as_of": "<date>", "llm": { "<model>": {"in","out","cache_write_5m","cache_write_1h","cache_read"} }, "web_search_per_1k": {...}, "compute": {...}, "data": {...} },
   "actuals": [ {"ts","category":"compute|data|publication","item","usd","period","phase"} ]
 }
@@ -79,6 +80,7 @@ Cost splits into two lineages — keep them apart. **Grand total = variable + co
 - **Publication / submission fees (FIXED, reported, NOT gated).** The venue's APC or submission fee (from `research-venue-selection`). Entered as an `actuals` row with `category: "publication"`. Reported as its own line in the grand total but **outside** the experiments cap — it's a post-experiment, end-stage cost, not a variable run decision (same treatment as the coding subscription).
 - **Experiment/system LLM API (VARIABLE, gated).** The metered cost of *running the method* — computed by `track.py` from `runs/usage.jsonl` (per-call usage logged by the experiment harness) × `rate_card.llm[model]`. Keep the rate-card current from each provider's official pricing documentation and record the verification date. A usage row may carry an explicit `usd` (trusted verbatim); otherwise it is priced from its tokens.
 - **Compute and data (VARIABLE, gated).** Entered by hand as `actuals` rows (category `compute`/`data`) — local-machine amortization/electricity and provider subscriptions that no log can know.
+- **Device hours (owned hardware; a time budget, NOT USD).** `budget.device_hours` is the cap in device-hours (`null` = unset; the scaffold writes `null`); the optional `budget.device_hours_basis` says where the number came from and is echoed in `cost.md`. `track.py` compares it with the device-hours logged in `runs/compute.jsonl` (below). It never enters a dollar total; an electricity/amortization cost stays a `compute` actual.
 - **The budget cap & gate govern VARIABLE spend only** (experiment LLM API + compute + data). `status` starts `provisional`; the orchestrator blocks entry to the `experiments` phase until `status == "finalized"`. Finalizing sets `finalized_at`, `total_cap`, and `by_category`, and flips `state.json.gates.budget_status`. Re-finalization is allowed but must be an explicit, logged action (append a note; don't silently overwrite).
 
 ## `runs/usage.jsonl` (experiment usage — the metered LLM cost source)
@@ -91,6 +93,19 @@ The experiment harness (see `research-experiments`) appends one JSON object per 
 ```
 
 `in`/`out`/`cw5`/`cw1`/`cr` (aliases: `input_tokens`/`output_tokens`/`cache_write_5m`/`cache_write_1h`/`cache_read`, plus `cache_creation.ephemeral_*`). A row with explicit `usd` is summed as-is (use this for non-Anthropic providers not in the rate-card); otherwise the tokens are priced from the rate-card.
+
+## `runs/compute.jsonl` (owned-hardware device hours)
+
+The run harness appends one JSON object per run on owned hardware, when the run ends. `track.py` reads `runs/compute.jsonl` and any `runs/**/compute*.jsonl`:
+
+```json
+{"ts": "<iso>", "cell": "c03", "device": "mac-studio", "start": "2026-11-27T10:00:00Z", "end": "2026-11-27T12:30:00Z", "phase": "experiments", "peak_mem": 41.2}
+{"ts": "<iso>", "cell": "pilot", "device": "mac-studio", "hours": 1.5}
+```
+
+- **Duration:** `hours`, else `device_hours`, else ISO-8601 `start`/`end` (a trailing `Z` is accepted). A row with none of these usable — not JSON, not an object, negative or non-numeric hours, `end` before `start`, or no `end` yet — is skipped and named (file:line) on stderr and in `cost.md`; it never stops the report.
+- **Per device** (`device`, default `unspecified`): *device-hours* are wall-clock occupancy — overlapping `start`/`end` intervals on one device are merged, so cells run side by side do not spend the machine twice; rows with an explicit `hours`/`device_hours` add as-is. *Summed cell-hours* add every row. The two match for runs that never overlap.
+- **Outputs:** the report line gains `| device U of C h (P%)` (or `| device U h (cap unset)`; omitted when there are neither rows nor a cap); `cost.md` gains an owned-hardware table (device, device-hours, summed cell-hours, rows), the cap and its basis, and a note at 50% / 80% / over the cap; `--json` gains `device_hours_used`, `device_hours_summed`, `device_hours_cap`, `device_hours_pct`, `device_hours_by_device`, `device_hours_rows`, `device_hours_skipped`.
 
 ## Cost formula (experiment LLM, per model)
 
@@ -107,4 +122,4 @@ Applied to the per-model token sums from `runs/usage.jsonl` (NOT the coding tran
 python <project-root>/.claude/skills/research-tracking/scripts/track.py [--json]
 ```
 
-Default: refreshes `effort.jsonl` + regenerates `effort.md`/`cost.md`, prints the compact report line. `--json` emits a machine summary. Fallback: if no transcript dir is found, it prints a `/cost`-paste instruction and still regenerates `cost.md` from manual actuals. The transcript dir is auto-located across `$CLAUDE_CONFIG_DIR`, `~/.claude`, and any sibling home's `.claude` (handles split-home setups on Linux, macOS, and Windows). The project path is encoded into a single directory name by replacing each separator with `-`; a Windows drive letter is lowercased and its `:` becomes a `-` (`C:\Projects\MyPaper` → `c--Projects-MyPaper`). If that encoding ever yields something other than a bare name, discovery returns "not found" and takes the `/cost` fallback rather than guessing at a directory.
+Default: refreshes `effort.jsonl` + regenerates `effort.md`/`cost.md`, prints the compact report line. The script runs on Python 3.9+ (macOS's system `python3` is 3.9), so `python3 …/track.py` works without a project environment. `--json` emits a machine summary. Fallback: if no transcript dir is found, it prints a `/cost`-paste instruction and still regenerates `cost.md` from manual actuals. The transcript dir is auto-located across `$CLAUDE_CONFIG_DIR`, `~/.claude`, and any sibling home's `.claude` (handles split-home setups on Linux, macOS, and Windows). The project path is encoded into a single directory name by replacing each separator with `-`; a Windows drive letter is lowercased and its `:` becomes a `-` (`C:\Projects\MyPaper` → `c--Projects-MyPaper`). If that encoding ever yields something other than a bare name, discovery returns "not found" and takes the `/cost` fallback rather than guessing at a directory.

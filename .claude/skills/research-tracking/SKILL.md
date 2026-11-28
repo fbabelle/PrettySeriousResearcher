@@ -10,6 +10,8 @@ This skill keeps an honest, auditable record of two things across the life of a 
 - **Project overhead (reported, NOT gated)** — coding-agent billing and publication/submission fees. First identify the actual coding plan: record flat plans in `coding_agent.agents[]`; record metered coding bills as `actuals` rows with `category: "coding_agent"`. Never infer billing from transcript tokens. Publication fees use `category: "publication"`.
 - **Variable spend (gated by the budget cap)** — experiment/system **LLM API** cost (the metered cost of running the method, from `runs/usage.jsonl`), **local compute**, and **data providers**.
 
+On hardware the project owns, the binding budget is machine time, so it also tracks **device hours** — a time budget, not USD, that never enters a dollar total. `track.py` sums the per-run rows in `runs/compute.jsonl` (and `runs/**/compute*.jsonl`) per device against `cost.json` → `budget.device_hours`; overlapping runs on one device count it once. How to state the envelope and price work in device-hours: the compute envelope in `research-experiments` (`references/compute-envelope.md`).
+
 It also runs the **budget-finalization playbook** that gates entry into experiments (on the variable spend).
 
 ## Keep time measures distinct
@@ -40,10 +42,10 @@ python .claude/skills/research-tracking/scripts/track.py --json     # machine su
 Always report cost and effort together, in one line, so the user sees the whole picture:
 
 ```
-Spent $X of $Y cap (Z%) | exp-llm $a / compute $b / data $c | coding $d (sub, N mo) | effort: H active-hrs, T tokens
+Spent $X of $Y cap (Z%) | exp-llm $a / compute $b / data $c | coding $d (sub, N mo) | effort: H active-hrs, T tokens | device U of C h (P%)
 ```
 
-`$X` and the cap are **variable spend only** (exp-llm + compute + data). The coding fields report flat-plan estimates plus explicit metered coding actuals outside that experiment cap. When the budget is still provisional, `$Y cap` reads `UNSET (provisional)` — that itself is a signal the budget gate hasn't been cleared yet.
+`$X` and the cap are **variable spend only** (exp-llm + compute + data). The coding fields report flat-plan estimates plus explicit metered coding actuals outside that experiment cap. When the budget is still provisional, `$Y cap` reads `UNSET (provisional)` — that itself is a signal the budget gate hasn't been cleared yet. The `device` segment appears once `runs/compute.jsonl` has rows or `budget.device_hours` is set (`device U h (cap unset)` without a cap); at 50% and 80% of the device-hour cap, `cost.md` flags the re-plan checkpoint.
 
 ## Phase weights are soft targets
 
@@ -66,11 +68,11 @@ Before running review/reflection panels, detect the billing basis of every CLI. 
 1. **Gather the cost drivers.** From `research-algo-design` (the chosen approach and its candidate ablations) and the `research-experiments` pre-flight smoke test (measured I/O token sizes, latency, failure/retry rates, local compute profile), estimate the spend of a full run.
 2. **Present 2–3 scenarios — lean / balanced / aggressive — with explicit efficiency-vs-cost tradeoffs.** Span all three categories the "both significantly" cost model implies:
    - **LLM:** model tiering (Haiku/Sonnet for bulk, Opus for the hard cases), **prompt caching** (cache-read is ~10% of input — huge for repeated context), the **Batch API** (50% off, async), and sampling/ablation count (fewer seeds/items = cheaper, wider CIs).
-   - **Local compute:** run scope, precision, parallelism vs RAM/thermal limits, how many ablation cells.
+   - **Local compute:** run scope, precision, parallelism vs RAM/thermal limits, how many ablation cells. On owned hardware, price each scenario in device-hours from the compute envelope's cited sources (pilot > same-chip report > scaled figure) and show what each leaves of the usable hours.
    - **Data:** free tiers vs paid overages, one-off pulls vs subscriptions.
    For each scenario give a rough USD total and what it buys/costs in statistical power and wall-clock.
 3. **Recommend one, but let the user set the cap.** State your recommendation and why; the number is theirs to choose.
-4. **Finalize.** Set `cost.json` `status: "finalized"`, `finalized_at`, `budget.total_cap`, and `budget.by_category` (the `llm_api`/`compute`/`data` variable caps — not coding); flip `state.json.gates.budget_status`. Re-report the cost line. Re-finalization later is allowed but must be explicit and logged (append a dated note in `cost.json`; never silently overwrite a cap).
+4. **Finalize.** Set `cost.json` `status: "finalized"`, `finalized_at`, `budget.total_cap`, and `budget.by_category` (the `llm_api`/`compute`/`data` variable caps — not coding), plus `budget.device_hours` (and its `device_hours_basis`) when the runs use owned hardware; flip `state.json.gates.budget_status`. Re-report the cost line. Re-finalization later is allowed but must be explicit and logged (append a dated note in `cost.json`; never silently overwrite a cap).
 
 ## Finishing-date estimate (feeds venue selection)
 

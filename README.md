@@ -164,7 +164,7 @@ Spent $12.40 of $150.00 (8%) | exp-llm $9.10 / compute $2.00 / data $1.30 |
 coding $200.00 (1mo) + pub $0.00 (outside cap) | effort: 18.2 active-hrs, 41,203,118 tokens
 ```
 
-Cost keeps lineages apart: coding-agent billing is detected per plan (flat plans plus explicit metered actuals) and reported outside the experiment cap; the cap governs method-running LLM API, compute, and data spend only. Transcript tokens never determine billing. Schema details: `.claude/skills/research-tracking/references/ledger-formats.md`.
+Cost keeps lineages apart: coding-agent billing is detected per plan (flat plans plus explicit metered actuals) and reported outside the experiment cap; the cap governs method-running LLM API, compute, and data spend only. Transcript tokens never determine billing. On hardware the project owns, it also sums **device-hours** from `runs/compute.jsonl` against `budget.device_hours` (a time budget, outside every dollar total) and appends `| device U of C h (P%)` to the line; `research-experiments` states and prices that envelope. `track.py` runs on Python 3.9+, so on macOS call it with `python3`. Schema details: `.claude/skills/research-tracking/references/ledger-formats.md`.
 
 ## 🖥️ Compatibility
 

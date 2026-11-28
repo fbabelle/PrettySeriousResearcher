@@ -19,7 +19,8 @@
       "llm_api": null,
       "compute": null,
       "data": null
-    }
+    },
+    "device_hours": null
   },
   "rate_card": {
     "as_of": "2026-07-11",

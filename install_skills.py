@@ -394,7 +394,8 @@ def scaffold(dest: Path, force: bool, target: str, tracking_command: str):
         co = json.loads(src_cost.read_text("utf-8"))
         co["status"] = "provisional"
         co["finalized_at"] = None
-        co["budget"] = {"total_cap": None, "by_category": {"llm_api": None, "compute": None, "data": None}}
+        co["budget"] = {"total_cap": None, "by_category": {"llm_api": None, "compute": None, "data": None},
+                        "device_hours": None}  # owned-hardware time cap (research-experiments compute envelope)
         co["actuals"] = [a for a in co.get("actuals", []) if a.get("_example")]
         write_if_absent(tdir / "cost.json", json.dumps(co, indent=2), force, "docs/tracking/cost.json (rate-card kept, spend reset)")
     # run-data files are intentionally NOT created — track.py regenerates them.
