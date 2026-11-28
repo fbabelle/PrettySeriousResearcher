@@ -13,6 +13,9 @@ leak one machine's paths or one org's secrets.
 For the Claude target, --with-scaffold also registers the research-skill-evolution
 hook in .claude/settings.json (merged into an existing file; other hooks are kept) and
 git-ignores its state file — the skills then improve from use, one logged pass at a time.
+The hook (and the printed tracking command) runs under `python3` when this host has it,
+else `python`; a re-install recognizes the hook by its payload, so it never adds a second
+copy and rewrites an earlier copy that named the other interpreter.
 
 Usage (from a clone):
   python install_skills.py --target claude --dest /path/to/project
@@ -234,9 +237,24 @@ def write_if_absent(path: Path, content: str, force: bool, label: str):
     print(f"  scaffold: wrote {label}")
 
 
+def host_python() -> str:
+    """The interpreter name to write into commands that run on this host later (the hook,
+    the tracking hint): `python3` when it is on PATH, else `python`. macOS and many Linux
+    hosts ship only `python3`, and a hook that calls a missing `python` fails every prompt
+    with exit 127. On Windows a `python3` under WindowsApps is the Microsoft Store alias
+    stub, not an interpreter, so it does not count."""
+    found = shutil.which("python3")
+    if found and "windowsapps" not in found.lower():
+        return "python3"
+    return "python"
+
+
 CLAUDE_MD_START = "<!-- research-paper-skill-set:start -->"
 CLAUDE_MD_END = "<!-- research-paper-skill-set:end -->"
-CLAUDE_MD_BLOCK = f"""{CLAUDE_MD_START}
+
+
+def claude_md_block(python: str) -> str:
+    return f"""{CLAUDE_MD_START}
 ## Research-paper skill set
 
 This project uses the research-paper skill set in `.claude/skills/`. When the user
@@ -248,7 +266,7 @@ research-code-review, research-references, research-provenance, research-finance
 research-visuals, research-venue-selection, research-mock-review, research-submission,
 research-reflection, research-repo-hygiene) and the evolution channel
 (research-skill-evolution, hook-triggered).
-Track effort/cost with `python .claude/skills/research-tracking/scripts/track.py`.
+Track effort/cost with `{python} .claude/skills/research-tracking/scripts/track.py`.
 {CLAUDE_MD_END}
 """
 
@@ -259,30 +277,50 @@ def ensure_claude_md(dest: Path, force: bool):
     through the research-paper skill — the recommended complement to a skill's own
     description-based auto-triggering."""
     p = dest / "CLAUDE.md"
+    block = claude_md_block(host_python())
     if p.exists():
         cur = p.read_text(encoding="utf-8")
         if CLAUDE_MD_START in cur:
             print("  scaffold: CLAUDE.md pointer already present")
             return
         with p.open("a", encoding="utf-8") as f:
-            f.write("\n" + CLAUDE_MD_BLOCK)
+            f.write("\n" + block)
         print("  scaffold: appended research-paper pointer to existing CLAUDE.md")
     else:
-        p.write_text(CLAUDE_MD_BLOCK, encoding="utf-8")
+        p.write_text(block, encoding="utf-8")
         print("  scaffold: wrote CLAUDE.md (research-paper entry-point pointer)")
 
 
-HOOK_COMMAND = ("python -c \"import os,runpy;runpy.run_path(os.path.join(os.environ.get('CLAUDE_PROJECT_DIR','.'),"
+# The hook command is "<interpreter> <payload>". The payload resolves the script from
+# $CLAUDE_PROJECT_DIR, never the shell cwd: a relative path blocks every prompt once a
+# session cd-s out of the repo (2026-09-16). The payload is what identifies our entry in
+# an existing settings.json; the interpreter depends on the host (host_python()).
+HOOK_PAYLOAD = ("-c \"import os,runpy;runpy.run_path(os.path.join(os.environ.get('CLAUDE_PROJECT_DIR','.'),"
                 "'.claude/skills/research-skill-evolution/scripts/skill_update_trigger.py'),run_name='__main__')\"")
-# resolved from $CLAUDE_PROJECT_DIR, never the shell cwd: a relative path blocks every prompt once a session cd-s out of the repo (2026-09-16)
 HOOK_EVENTS = {"UserPromptSubmit": "skill-evolution round counter",
                "PreCompact": "skill-evolution usage flag"}
 
 
+def hook_command(interpreter: str | None = None) -> str:
+    """The hook command line for this host (or for `interpreter` when given)."""
+    return f"{interpreter or host_python()} {HOOK_PAYLOAD}"
+
+
+def _is_our_hook(h) -> bool:
+    """True for a hook dict whose command runs our payload, under any interpreter."""
+    if not isinstance(h, dict) or not isinstance(h.get("command"), str):
+        return False
+    parts = h["command"].strip().split(None, 1)
+    return len(parts) == 2 and parts[1] == HOOK_PAYLOAD
+
+
 def ensure_hook_settings(dest: Path):
     """Register the research-skill-evolution hook in .claude/settings.json (idempotent).
-    Merges into an existing file — other hooks and settings are kept; a file that is
-    not valid JSON is left untouched with a note (the snippet lives in the hook's
+    Merges into an existing file: other hooks and settings are kept. Our entry is
+    recognized by its payload, not its full command, so a re-install never adds a second
+    copy; an earlier copy that names another interpreter (`python -c ...` vs
+    `python3 -c ...`) is rewritten in place, and any further copies are removed. A file
+    that is not valid JSON is left untouched with a note (the snippet lives in the hook's
     docstring). Claude Code only: other hosts have no hook mechanism."""
     p = dest / ".claude" / "settings.json"
     settings: dict = {}
@@ -297,23 +335,46 @@ def ensure_hook_settings(dest: Path):
             print("  scaffold: .claude/settings.json is not a JSON object — hook not registered")
             return
     hooks = settings.setdefault("hooks", {})
-    added = 0
+    if not isinstance(hooks, dict) or not all(isinstance(hooks.get(ev, []), list) for ev in HOOK_EVENTS):
+        print("  scaffold: .claude/settings.json has an unexpected `hooks` shape — hook not registered")
+        return
+    command = hook_command()
+    added = switched = removed = 0
     for event, label in HOOK_EVENTS.items():
         entries = hooks.setdefault(event, [])
-        present = any(h.get("command") == HOOK_COMMAND
-                      for e in entries if isinstance(e, dict)
-                      for h in e.get("hooks", []) if isinstance(h, dict))
-        if present:
-            continue
-        entries.append({"hooks": [{"type": "command", "command": HOOK_COMMAND,
-                                   "timeout": 15, "statusMessage": label}]})
-        added += 1
-    if not added:
+        kept_entries = []
+        found = False
+        for e in entries:
+            if not isinstance(e, dict) or not isinstance(e.get("hooks"), list):
+                kept_entries.append(e)
+                continue
+            kept_hooks = []
+            for h in e["hooks"]:
+                if not _is_our_hook(h):
+                    kept_hooks.append(h)
+                elif not found:
+                    found = True
+                    if h["command"] != command:
+                        h["command"] = command
+                        switched += 1
+                    kept_hooks.append(h)
+                else:
+                    removed += 1
+            if kept_hooks or not e["hooks"]:  # drop only entries we emptied
+                e["hooks"] = kept_hooks
+                kept_entries.append(e)
+        if not found:
+            kept_entries.append({"hooks": [{"type": "command", "command": command,
+                                            "timeout": 15, "statusMessage": label}]})
+            added += 1
+        entries[:] = kept_entries
+    if not (added or switched or removed):
         print("  scaffold: skill-evolution hook already registered in .claude/settings.json")
         return
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-    print(f"  scaffold: registered the skill-evolution hook in .claude/settings.json ({added} event(s))")
+    print(f"  scaffold: skill-evolution hook in .claude/settings.json — {added} added, "
+          f"{switched} switched to `{command.split(None, 1)[0]}`, {removed} duplicate(s) removed")
 
 
 def scaffold(dest: Path, force: bool, target: str, tracking_command: str):
@@ -462,7 +523,7 @@ def main() -> int:
         tracking_display = tracking_script.relative_to(dest).as_posix()
     except ValueError:
         tracking_display = "<installed-skills-dir>/research-tracking/scripts/track.py"
-    tracking_command = f"python {tracking_display}"
+    tracking_command = f"{host_python()} {tracking_display}"
 
     if args.with_scaffold:
         scaffold(dest, args.force, args.target, tracking_command)
