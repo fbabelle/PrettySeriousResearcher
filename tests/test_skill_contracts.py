@@ -146,6 +146,15 @@ class SkillContracts(unittest.TestCase):
             r'"claude-sonnet-5":\s*\{\s*"in": 2\.0,\s*"out": 10\.0,',
         )
 
+    def test_one_thesis_and_inherited_vocabulary_are_wired(self):
+        """The owner's 2026-11-28 paper-shape rules stay in the skills that apply them."""
+        topic = (SKILLS / "research-topic-selection" / "SKILL.md").read_text(encoding="utf-8")
+        writing = (SKILLS / "research-writing" / "SKILL.md").read_text(encoding="utf-8")
+        for phrase in ["One thesis on a borrowed foothold", "go/stop rule written before running", "flat configuration × metric grids"]:
+            self.assertIn(phrase, topic, phrase)
+        for phrase in ["Inherit the field's vocabulary and metrics", "established name and source", "usual metrics, cited"]:
+            self.assertIn(phrase, writing, phrase)
+
 
 if __name__ == "__main__":
     unittest.main()
