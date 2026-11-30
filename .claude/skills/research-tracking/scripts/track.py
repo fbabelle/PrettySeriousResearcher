@@ -14,20 +14,38 @@ Two distinct lineages, deliberately kept apart:
             * PROJECT OVERHEAD (reported, NOT gated): coding-agent subscription
               estimates plus explicit metered coding-agent actuals, and publication fees.
 
+  DEVICE  — owned-hardware time (not USD): device hours from runs/compute.jsonl
+            against cost.json budget.device_hours (research-experiments'
+            compute envelope). Overlapping start/end rows on one device count
+            that device once (wall-clock occupancy); the plain sum is also shown.
+
 This script *derives* the ledgers every run (idempotent — safe to re-run; never
 duplicates rows).
 
 What it produces (under <project-root>/docs/tracking/):
   effort.jsonl   one row per agent-active session  (regenerated each run)
   effort.md      human-readable per-phase + total summary
-  cost.md        spend by category vs budget, plus the compact report line
+  cost.md        spend by category vs budget, owned-hardware device hours vs
+                 budget.device_hours, plus the compact report line
 
 What it reads:
   - transcript JSONL for this project (auto-located) — EFFORT only (hours+tokens)
   - runs/usage.jsonl — per-call usage from EXPERIMENT/system API calls; the metered
     LLM cost of running the method (priced via cost.json.rate_card)
+  - runs/compute.jsonl + runs/**/compute*.jsonl — one row per run on owned hardware;
+    duration from `hours`, else `device_hours`, else ISO `start`/`end`, e.g.
+      {"ts": ..., "cell": "c03", "device": "mac-studio", "start": "2026-11-27T10:00:00Z",
+       "end": "2026-11-27T12:30:00Z", "phase": "experiments", "peak_mem": 41.2}
+    Malformed rows are skipped with a warning (stderr + cost.md), never fatal.
   - state.json   phase windows, gate flags, effort target/weights
-  - cost.json    rate-card, coding-agent subscription, compute/data actuals, budget cap
+  - cost.json    rate-card, coding-agent subscription, compute/data actuals, budget cap,
+                 budget.device_hours (owned-hardware cap; null = unset)
+
+Usage:
+  python3 .claude/skills/research-tracking/scripts/track.py           # refresh + report line
+  python3 .claude/skills/research-tracking/scripts/track.py --json    # machine summary
+Report line (device segment only when there are rows or a cap):
+  Spent $0.00 of UNSET (provisional) (n/a) | ... | effort: 3.1 active-hrs, ... tokens | device 41.5 of 720 h (6%)
 
 Agent-active time rule (user requirement): counting starts when the agent is
 engaged and STOPS after >1h of inactivity. We implement this by sorting every
@@ -319,6 +337,123 @@ def experiment_cost(rows: list[dict], rate_card: dict) -> tuple[float, int, list
 
 
 # --------------------------------------------------------------------------- #
+# Owned-hardware device hours — runs/compute.jsonl (a time budget, not USD)
+# --------------------------------------------------------------------------- #
+def as_hours(value) -> float | None:
+    """A finite, non-negative number of hours, or None (bools and junk rejected)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        h = float(value)
+    except (TypeError, ValueError):
+        return None
+    if h != h or h in (float("inf"), float("-inf")) or h < 0:
+        return None
+    return h
+
+
+def load_compute_rows(root: str) -> tuple[list[dict], list[str]]:
+    """Read owned-hardware run rows from runs/compute.jsonl and any
+    runs/**/compute*.jsonl. A row's duration comes from `hours`, else
+    `device_hours`, else ISO `start`/`end` (in that order). Returns (rows, warnings):
+      row = {device, hours, start, end, phase}; start/end are epoch seconds for
+            interval rows and None when the duration was given explicitly.
+    A row that is not a JSON object or has no usable duration is skipped and named
+    in a warning (file:line) — a bad line never stops the report."""
+    paths: set[str] = set()
+    direct = os.path.join(root, "runs", "compute.jsonl")
+    if os.path.isfile(direct):
+        paths.add(direct)
+    for p in glob.glob(os.path.join(root, "runs", "**", "compute*.jsonl"), recursive=True):
+        paths.add(p)
+
+    rows: list[dict] = []
+    warns: list[str] = []
+    for fp in sorted(paths):
+        rel = os.path.relpath(fp, root).replace(os.sep, "/")
+        try:
+            fh = open(fp, "r", encoding="utf-8")
+        except OSError as exc:
+            warns.append(f"{rel}: unreadable ({exc.strerror or exc})")
+            continue
+        with fh:
+            for n, line in enumerate(fh, 1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    warns.append(f"{rel}:{n}: skipped, not valid JSON")
+                    continue
+                if not isinstance(rec, dict):
+                    warns.append(f"{rel}:{n}: skipped, not a JSON object")
+                    continue
+                start = end = None
+                if rec.get("hours") is not None:
+                    field, hours = "hours", as_hours(rec["hours"])
+                elif rec.get("device_hours") is not None:
+                    field, hours = "device_hours", as_hours(rec["device_hours"])
+                else:
+                    field, hours = "start/end", None
+                    s, e = rec.get("start"), rec.get("end")
+                    start = parse_ts(s) if isinstance(s, str) else None
+                    end = parse_ts(e) if isinstance(e, str) else None
+                    if start is not None and end is not None and end >= start:
+                        hours = (end - start) / 3600.0
+                if hours is None:
+                    why = ("`end` not set yet (still running?)"
+                           if field == "start/end" and start is not None and rec.get("end") is None
+                           else f"no usable duration in `{field}`")
+                    warns.append(f"{rel}:{n}: skipped, {why}")
+                    continue
+                if field != "start/end":
+                    start = end = None
+                rows.append({"device": str(rec.get("device") or "unspecified"),
+                             "hours": hours, "start": start, "end": end,
+                             "phase": rec.get("phase")})
+    return rows, warns
+
+
+def device_hours(rows: list[dict]) -> dict[str, dict]:
+    """Per device: {hours, summed_hours, rows}. `hours` is wall-clock occupancy:
+    overlapping start/end intervals on one device are merged, so cells run in
+    parallel on one machine do not spend its hours twice; rows that give `hours` /
+    `device_hours` explicitly are added as-is. `summed_hours` is the plain sum."""
+    acc: dict[str, dict] = {}
+    for r in rows:
+        d = acc.setdefault(r["device"], {"summed": 0.0, "explicit": 0.0, "spans": [], "rows": 0})
+        d["rows"] += 1
+        d["summed"] += r["hours"]
+        if r["start"] is None:
+            d["explicit"] += r["hours"]
+        else:
+            d["spans"].append((r["start"], r["end"]))
+    out: dict[str, dict] = {}
+    for dev in sorted(acc):
+        d = acc[dev]
+        occupied = d["explicit"]
+        cur_s = cur_e = None
+        for s, e in sorted(d["spans"]):
+            if cur_e is None or s > cur_e:
+                if cur_e is not None:
+                    occupied += (cur_e - cur_s) / 3600.0
+                cur_s, cur_e = s, e
+            else:
+                cur_e = max(cur_e, e)
+        if cur_e is not None:
+            occupied += (cur_e - cur_s) / 3600.0
+        out[dev] = {"hours": round(occupied, 4), "summed_hours": round(d["summed"], 4),
+                    "rows": d["rows"]}
+    return out
+
+
+def fmt_hours(h: float) -> str:
+    """720.0 -> '720', 720.5 -> '720.5' (cap display)."""
+    return f"{h:,.1f}".rstrip("0").rstrip(".")
+
+
+# --------------------------------------------------------------------------- #
 # Coding-agent subscription (fixed, reported, NOT gated)
 # --------------------------------------------------------------------------- #
 def months_active(sessions: list[dict], override) -> float:
@@ -466,8 +601,23 @@ def main() -> int:
                             if a.get("category") == "publication"), 2)
 
     grand = round(variable_total + coding + coding_metered + publication, 2)
-    cap = (cost_cfg.get("budget") or {}).get("total_cap")
+    budget = cost_cfg.get("budget") or {}
+    cap = budget.get("total_cap")
     finalized = cost_cfg.get("status") == "finalized"
+
+    # Owned-hardware device hours (a time budget; never enters the USD totals).
+    compute_rows, compute_warns = load_compute_rows(root)
+    by_device = device_hours(compute_rows)
+    dev_used = round(sum(d["hours"] for d in by_device.values()), 2)
+    dev_summed = round(sum(d["summed_hours"] for d in by_device.values()), 2)
+    raw_dev_cap = budget.get("device_hours")
+    dev_cap = as_hours(raw_dev_cap) or None  # null, 0, or junk -> unset
+    dev_pct = round(100 * dev_used / dev_cap, 1) if dev_cap else None
+    for w in compute_warns[:10]:
+        print(f"[track.py] device-hour log: {w}", file=sys.stderr)
+    if len(compute_warns) > 10:
+        print(f"[track.py] device-hour log: ... and {len(compute_warns) - 10} more skipped row(s)",
+              file=sys.stderr)
     # Finishing-date estimate — triggers research-venue-selection; surfaced, not computed here.
     est_finish = state.get("estimated_finish_date")
     target_submission = state.get("target_submission_date")
@@ -508,6 +658,10 @@ def main() -> int:
               f"coding-plan ${coding:,.2f} + coding-metered ${coding_metered:,.2f} + "
               f"pub ${publication:,.2f} (outside cap) | "
               f"effort: {tot_hours} active-hrs, {tot_tokens:,} tokens")
+    if dev_cap:
+        report += f" | device {dev_used:,.1f} of {fmt_hours(dev_cap)} h ({round(100 * dev_used / dev_cap)}%)"
+    elif compute_rows:
+        report += f" | device {dev_used:,.1f} h (cap unset)"
     cm = ["# Cost ledger (auto-generated by track.py — do not edit by hand)\n",
           f"_Generated: {iso(now) if now else 'n/a'} · budget status: "
           f"**{'FINALIZED' if finalized else 'PROVISIONAL'}**_\n",
@@ -522,6 +676,24 @@ def main() -> int:
           f"| Coding agent (metered actuals) | {coding_metered:,.2f} | explicit billed amounts; **outside** the experiment cap |",
           f"| Publication / submission fees | {publication:,.2f} | venue APC/submission (research-venue-selection) — fixed, **outside** the cap |",
           f"| **Grand total (all-in)** | **{grand:,.2f}** | variable + coding plan/metered + publication |\n"]
+    if compute_rows or dev_cap or compute_warns:
+        cm += ["## Owned hardware (device hours)",
+               "_From `runs/compute.jsonl` (+ `runs/**/compute*.jsonl`). A time budget, not USD: "
+               "outside every dollar total. Device-hours merge overlapping runs on one device "
+               "(wall-clock occupancy); summed cell-hours add every row._\n",
+               "| Device | Device-hours | Summed cell-hours | Rows |", "|---|---|---|---|"]
+        for dev, d in by_device.items():
+            cm.append(f"| {dev} | {d['hours']:,.2f} | {d['summed_hours']:,.2f} | {d['rows']} |")
+        cm.append(f"| **Total** | **{dev_used:,.2f}** | **{dev_summed:,.2f}** | **{len(compute_rows)}** |\n")
+        if dev_cap:
+            basis = budget.get("device_hours_basis")
+            cm.append(f"Cap `budget.device_hours`: **{fmt_hours(dev_cap)} h**"
+                      + (f" ({basis})" if basis else "")
+                      + f" · used **{dev_pct:g}%** · re-plan checkpoints at 50% and 80% "
+                        "(research-experiments compute envelope).\n")
+        else:
+            cm.append("Cap `budget.device_hours`: **UNSET** — state the compute envelope "
+                      "and record the usable hours there.\n")
     notes: list[str] = []
     if not usage_rows:
         notes.append("no `runs/usage.jsonl` yet — experiment LLM cost is $0 until the "
@@ -534,6 +706,22 @@ def main() -> int:
                      "populate per-model rates from the provider's current official pricing documentation.")
     for w in exp_warns:
         notes.append(f"experiment usage: {w}")
+    if raw_dev_cap not in (None, 0) and not dev_cap:
+        notes.append(f"`budget.device_hours` = {raw_dev_cap!r} is not a positive number of hours "
+                     "— the device-hour cap is treated as unset.")
+    if dev_pct is not None and dev_pct >= 50:
+        stage = ("over the cap" if dev_pct > 100 else
+                 "past the 80% re-plan checkpoint" if dev_pct >= 80 else
+                 "past the 50% re-plan checkpoint")
+        notes.append(f"device hours at {dev_pct:g}% of the cap — {stage}: re-plan the remaining "
+                     "milestones against the hours left (research-experiments compute envelope).")
+    if dev_summed > dev_used + 0.005:
+        notes.append(f"runs overlapped on one device: {dev_summed:,.2f} summed cell-hours occupy "
+                     f"{dev_used:,.2f} device-hours; the cap is compared with the device-hours.")
+    if compute_warns:
+        shown = "; ".join(compute_warns[:5])
+        more = f"; and {len(compute_warns) - 5} more" if len(compute_warns) > 5 else ""
+        notes.append(f"device-hour log: {len(compute_warns)} row(s) skipped — {shown}{more}.")
     for n in notes:
         cm.append(f"\n> ⚠ {n}\n")
     with open(os.path.join(tdir, "cost.md"), "w", encoding="utf-8") as fh:
@@ -552,6 +740,10 @@ def main() -> int:
             "grand_usd": grand, "cap": cap, "finalized": finalized,
             "estimated_finish_date": est_finish, "target_submission_date": target_submission,
             "sessions": len(rows), "per_phase": per_phase,
+            "device_hours_used": dev_used, "device_hours_summed": dev_summed,
+            "device_hours_cap": dev_cap, "device_hours_pct": dev_pct,
+            "device_hours_by_device": by_device, "device_hours_rows": len(compute_rows),
+            "device_hours_skipped": len(compute_warns),
         }, indent=2))
     else:
         print(report)

@@ -18,15 +18,19 @@ Config: SKILL_EVOLUTION_INTERVAL env var overrides the 10-prompt cadence (tests 
 
 Register in .claude/settings.json (install_skills.py --with-scaffold writes/merges this). The command must
 resolve this file from $CLAUDE_PROJECT_DIR, not from the shell's cwd (a relative path blocks every prompt of a
-session whose shell has cd-ed out of the repo, 2026-09-16); the shell-agnostic form:
+session whose shell has cd-ed out of the repo, 2026-09-16), and must name an interpreter the host has: `python3`
+where it exists (macOS ships no `python`, and a missing interpreter fails every prompt with exit 127), else
+`python`. The shell-agnostic form:
     {"hooks": {
       "UserPromptSubmit": [{"hooks": [{"type": "command", "timeout": 15, "command": HOOK_CMD}]}],
       "PreCompact":       [{"hooks": [{"type": "command", "timeout": 15, "command": HOOK_CMD}]}]}}
-    HOOK_CMD = python -c "import os,runpy;runpy.run_path(os.path.join(os.environ.get('CLAUDE_PROJECT_DIR','.'),
+    HOOK_CMD = python3 -c "import os,runpy;runpy.run_path(os.path.join(os.environ.get('CLAUDE_PROJECT_DIR','.'),
                '.claude/skills/research-skill-evolution/scripts/skill_update_trigger.py'),run_name='__main__')"
+The installer recognizes this entry by everything after the interpreter, so re-installing never registers it twice.
+Runtime: Python 3.9+ stdlib (macOS's /usr/bin/python3 is 3.9) — no `match`, no runtime `X | None`.
 
 Usage (manual test):
-    echo '{"hook_event_name":"UserPromptSubmit"}' | python .claude/skills/research-skill-evolution/scripts/skill_update_trigger.py
+    echo '{"hook_event_name":"UserPromptSubmit"}' | python3 .claude/skills/research-skill-evolution/scripts/skill_update_trigger.py
 """
 
 import json

@@ -21,9 +21,11 @@ other hosts, invoke this skill by hand at the same cadence. **The registered com
 resolve the script from `$CLAUDE_PROJECT_DIR`, never from a path relative to the shell's
 cwd:** hooks run in the session's current directory, the Bash tool's `cd` persists between
 calls, and a session whose shell has left the repo then has every prompt blocked (background
-completion notices and the owner's messages alike) and looks stalled (earned 2026-09-16). A
-shell-agnostic form is
-`python -c "import os,runpy;runpy.run_path(os.path.join(os.environ.get('CLAUDE_PROJECT_DIR','.'),'.claude/skills/research-skill-evolution/scripts/skill_update_trigger.py'),run_name='__main__')"`. State:
+completion notices and the owner's messages alike) and looks stalled (earned 2026-09-16). **It
+must also name an interpreter the host has:** macOS ships `python3` but no `python`, and a
+hook whose interpreter is missing fails every prompt with exit 127, so the installer writes
+`python3` when it is on PATH and `python` otherwise. A shell-agnostic form is
+`python3 -c "import os,runpy;runpy.run_path(os.path.join(os.environ.get('CLAUDE_PROJECT_DIR','.'),'.claude/skills/research-skill-evolution/scripts/skill_update_trigger.py'),run_name='__main__')"`. State:
 `docs/tracking/.skill-evolution-state.json` (git-ignored) — `round_count`,
 `last_update_round`, `last_update_commit`, `last_update_time`, `pending_usage_trigger`.
 

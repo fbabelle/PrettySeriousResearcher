@@ -74,7 +74,7 @@ python install_skills.py --target claude --dest /path/to/your/project --with-sca
 | `--skills-subdir` | override the destination skills subdir if your tool version differs |
 | `--force` | overwrite existing files / bypass a lint refusal |
 
-**What `--with-scaffold` lays down** (only if absent): `docs/tracking/{state.json,cost.json}` (rate-card kept, spend/phases **reset**), an empty `docs/changelogs.md`, a `memory.md` template, `architecture.md`, a project-`README.md` stub, a `docs/tracking/skill-evolution-log.md` stub, and `.gitignore` entries (including the skill-evolution state file). For the Claude target it also adds a `CLAUDE.md` entry-point pointer and registers the `research-skill-evolution` hook in `.claude/settings.json` (merged into an existing file; other hooks are kept). It **never** copies run data (`effort.jsonl`, `effort.md`, `cost.md`) or machine-local config — no project's history or paths leak into another.
+**What `--with-scaffold` lays down** (only if absent): `docs/tracking/{state.json,cost.json}` (rate-card kept, spend/phases **reset**), an empty `docs/changelogs.md`, a `memory.md` template, `architecture.md`, a project-`README.md` stub, a `docs/tracking/skill-evolution-log.md` stub, and `.gitignore` entries (including the skill-evolution state file). For the Claude target it also adds a `CLAUDE.md` entry-point pointer and registers the `research-skill-evolution` hook in `.claude/settings.json` (merged into an existing file; other hooks are kept; the hook runs under `python3` when the host has it, else `python`, and a re-install updates an earlier copy instead of adding a second). It **never** copies run data (`effort.jsonl`, `effort.md`, `cost.md`) or machine-local config — no project's history or paths leak into another.
 
 Every run **lints the skill set first** (absolute paths, emails, tokens, org names) and refuses to copy on a hit. For targets whose discovery path is not verified, the installer prints a "confirm your version reads this path" note, since `SKILL.md` support and locations vary by tool version.
 
@@ -126,7 +126,7 @@ If the results are **null/negative**, the pipeline does not force a win — you 
 
 ## 🧬 Skill evolution (Claude Code)
 
-The skills improve from use. `research-skill-evolution` is fired by a hook — `UserPromptSubmit` every 10 prompts, or the first prompt after `PreCompact` — and reviews **only the increment** since its last pass (the conversation plus the `git diff` of docs/drafts/src), distilling lessons that are *general* (would help the next paper) and *earned* (a failure, a reversal, a verified surprise, explicit process feedback) into small targeted edits of the skill files, with a log of what was applied and what was rejected. `--with-scaffold` registers the hook for the Claude target; other hosts run the skill by hand. Evolution edits flow back here by PR, so every paper project sharpens the shared set.
+The skills improve from use. `research-skill-evolution` is fired by a hook — `UserPromptSubmit` every 10 prompts, or the first prompt after `PreCompact` — and reviews **only the increment** since its last pass (the conversation plus the `git diff` of docs/drafts/src), distilling lessons that are *general* (would help the next paper) and *earned* (a failure, a reversal, a verified surprise, explicit process feedback) into small targeted edits of the skill files, with a log of what was applied and what was rejected. `--with-scaffold` registers the hook for the Claude target, under `python3` where the host has it (macOS ships no `python`); other hosts run the skill by hand. Evolution edits flow back here by PR, so every paper project sharpens the shared set.
 
 ## 🧰 The 17 skills
 
@@ -164,7 +164,7 @@ Spent $12.40 of $150.00 (8%) | exp-llm $9.10 / compute $2.00 / data $1.30 |
 coding $200.00 (1mo) + pub $0.00 (outside cap) | effort: 18.2 active-hrs, 41,203,118 tokens
 ```
 
-Cost keeps lineages apart: coding-agent billing is detected per plan (flat plans plus explicit metered actuals) and reported outside the experiment cap; the cap governs method-running LLM API, compute, and data spend only. Transcript tokens never determine billing. Schema details: `.claude/skills/research-tracking/references/ledger-formats.md`.
+Cost keeps lineages apart: coding-agent billing is detected per plan (flat plans plus explicit metered actuals) and reported outside the experiment cap; the cap governs method-running LLM API, compute, and data spend only. Transcript tokens never determine billing. On hardware the project owns, it also sums **device-hours** from `runs/compute.jsonl` against `budget.device_hours` (a time budget, outside every dollar total) and appends `| device U of C h (P%)` to the line; `research-experiments` states and prices that envelope. `track.py` runs on Python 3.9+, so on macOS call it with `python3`. Schema details: `.claude/skills/research-tracking/references/ledger-formats.md`.
 
 ## 🖥️ Compatibility
 
