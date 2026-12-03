@@ -46,11 +46,12 @@ def python39() -> str | None:
     return None
 
 
-def _fire(hook: Path, event: str, cwd: Path, extra_env: dict | None = None) -> str:
+def _fire(hook: Path, event: str, cwd: Path, extra_env: dict | None = None, prompt: str | None = None) -> str:
     env = {**os.environ, "SKILL_EVOLUTION_INTERVAL": "3"}
     env.pop("CLAUDE_PROJECT_DIR", None)
     env.update(extra_env or {})
-    r = subprocess.run([sys.executable, str(hook)], input=json.dumps({"hook_event_name": event}),
+    payload = {"hook_event_name": event} | ({"prompt": prompt} if prompt is not None else {})
+    r = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload),
                        capture_output=True, text=True, env=env, cwd=str(cwd))
     assert r.returncode == 0, r.stderr
     return r.stdout.strip()
@@ -78,6 +79,14 @@ class HookScript(unittest.TestCase):
         ctx = out["hookSpecificOutput"]["additionalContext"]
         self.assertIn("research-skill-evolution", ctx)
         self.assertIn("3 user rounds", ctx)
+
+    def test_task_notifications_are_not_counted(self):
+        note = "<task-notification>\n<task-id>x</task-id>\n<summary>Monitor event</summary>"
+        for _ in range(5):
+            self.assertEqual(_fire(self.hook, "UserPromptSubmit", self.tmp, prompt=note), "")
+        self.assertFalse(self.state.exists() and json.loads(self.state.read_text(encoding="utf-8"))["round_count"])
+        self.assertEqual(_fire(self.hook, "UserPromptSubmit", self.tmp, prompt="where are we?"), "")
+        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["round_count"], 1)
 
     def test_precompact_flag_triggers_next_prompt(self):
         _fire(self.hook, "UserPromptSubmit", self.tmp)
