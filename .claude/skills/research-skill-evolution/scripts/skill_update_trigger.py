@@ -1,6 +1,7 @@
 """Skill-evolution trigger hook (UserPromptSubmit + PreCompact) for Claude Code.
 
-Purpose: fire the research-skill-evolution procedure (a) every INTERVAL user prompts since
+Purpose: fire the research-skill-evolution procedure (a) every INTERVAL user prompts (background-task
+notifications excluded) since
 the last skill update, or (b) on the first prompt after an auto-compaction warning fired
 (PreCompact = context/usage nearly exhausted, the "10% left" proxy).
 
@@ -91,7 +92,11 @@ def main() -> None:
         save_state(state)
         return
 
-    # UserPromptSubmit (default path)
+    # UserPromptSubmit (default path). Background-task notifications arrive as prompts that start with
+    # <task-notification>; they are not the owner's rounds, so a long unattended run would otherwise fire empty
+    # passes (earned 2026-12-03: a battery's progress notifications fired a pass whose ten rounds held one owner prompt).
+    if str(payload.get("prompt", "")).lstrip().startswith("<task-notification>"):
+        return
     state["round_count"] += 1
     rounds_since = state["round_count"] - state["last_update_round"]
     triggered = rounds_since >= INTERVAL or state["pending_usage_trigger"]
